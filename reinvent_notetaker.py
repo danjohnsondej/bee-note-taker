@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from mcp.client.streamable_http import streamablehttp_client
+from mcp import StdioServerParameters, stdio_client
 from strands import Agent, tool
 from strands.tools.mcp import MCPClient
 
@@ -23,7 +23,14 @@ REQUIRED_MCP_TOOLS = [
     "aws___search_documentation",
     "aws___read_documentation",
     "aws___get_regional_availability",
-    "aws___recommend",
+]
+
+# Knowledge tools we expose to the agent. The AWS MCP Server also provides API
+# execution tools (aws___run_script, aws___call_aws, etc.) that can act on your
+# AWS account — a research agent doesn't need them, so we filter them out.
+ALLOWED_MCP_TOOLS = REQUIRED_MCP_TOOLS + [
+    "aws___list_regions",
+    "aws___retrieve_skill",
 ]
 
 BEE_CLI_TIMEOUT = 30  # seconds
@@ -41,7 +48,7 @@ Your task: process a keynote transcript captured by a Bee wearable device, resea
 every AWS announcement using official documentation, and compile structured markdown notes.
 
 <rules>
-- Only include URLs that are returned by the AWS Knowledge MCP tools. Never invent or guess URLs.
+- Only include URLs that are returned by the AWS MCP Server tools. Never invent or guess URLs.
 - If a tool returns no results for an announcement, say "Documentation may not yet be published." Do not fabricate links.
 - When identifying announcements, think through each one carefully before researching. Two mentions of the same service count as one announcement.
 - Skip transcript noise: applause, audience chatter, filler speech, off-topic discussion.
@@ -89,7 +96,7 @@ When both a bookmark and a todo exist for the same moment, prefer the todo text 
 the "why you flagged this" since it carries the user's explicit intent.
 
 STEP 4 — RESEARCH EACH ANNOUNCEMENT
-IMPORTANT: The AWS Knowledge MCP server has strict rate limits. You MUST research \
+IMPORTANT: The AWS MCP Server has strict rate limits. You MUST research \
 announcements ONE AT A TIME — complete all tool calls for one announcement before \
 moving to the next. NEVER call multiple MCP tools in parallel. Wait for each tool \
 call to return before making the next one.
@@ -98,7 +105,8 @@ For each announcement (sequentially), call these tools:
 - `aws___search_documentation` — search for docs, What's New posts, blog posts
 - `aws___read_documentation` — read up to 3 top results from the search
 - `aws___get_regional_availability` — check which regions support it
-- `aws___recommend` — find related content and getting started guides
+- `aws___search_documentation` again with a "getting started" query to find \
+related content and getting started guides
 
 For FLAGGED announcements, do additional deep-dive research:
 - Run 3+ additional `aws___search_documentation` queries (one at a time) covering \
@@ -130,7 +138,7 @@ Structure the markdown file exactly like this:
 - **Documentation**: [link from search results]
 - **What's New / Blog**: [link from search results]
 - **Regional Availability**: [regions from get_regional_availability]
-- **Getting Started**: [link from recommend results]
+- **Getting Started**: [link from getting-started search results]
 
 ## ⭐ Flagged Moments
 
@@ -684,7 +692,11 @@ def get_flagged_moments() -> str:
             )
         else:
             data = json.loads(result.stdout)
-            conversations = data.get("conversations", [])
+            conversations = [
+                conversation
+                for conversation in data.get("conversations", [])
+                if conversation.get("bookmarked") is True
+            ]
     except subprocess.TimeoutExpired:
         conversations_error = "bee conversations list --json timed out."
     except FileNotFoundError:
@@ -732,6 +744,32 @@ def save_notes(filename: str, content: str) -> str:
         filename: Name for the markdown file (e.g. '2025-12-02-monday-keynote.md')
         content: The full markdown content to write
     """
+    if not isinstance(filename, str):
+        return "Error saving notes: filename must be a string."
+    if os.path.isabs(filename):
+        return "Error saving notes: absolute paths are not allowed."
+    if "/" in filename or "\\" in filename:
+        return "Error saving notes: path separators are not allowed."
+    if ".." in filename:
+        return "Error saving notes: '..' is not allowed in filenames."
+    if not filename.endswith(".md"):
+        return "Error saving notes: filename must end with '.md'."
+
+    match = re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}-([a-z0-9]+(?:-[a-z0-9]+)*)\.md",
+        filename,
+    )
+    if match is None or len(match.group(1)) > FILENAME_MAX_LABEL_LENGTH:
+        return (
+            "Error saving notes: filename must match "
+            "YYYY-MM-DD-<lowercase-alphanumeric-hyphen-label>.md "
+            "with a label of at most 50 characters."
+        )
+    try:
+        datetime.strptime(filename[:10], "%Y-%m-%d")
+    except ValueError:
+        return "Error saving notes: filename must begin with a valid YYYY-MM-DD date."
+
     try:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         filepath = os.path.join(OUTPUT_DIR, filename)
@@ -743,12 +781,34 @@ def save_notes(filename: str, content: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# AWS Knowledge MCP Client
+# AWS MCP Server client (Agent Toolkit for AWS)
+#
+# Connects via mcp-proxy-for-aws, which signs requests with your local AWS
+# credentials (SigV4). Matches the setup in
+# https://github.com/aws/agent-toolkit-for-aws
 # ---------------------------------------------------------------------------
 
-knowledge_mcp = MCPClient(
-    lambda: streamablehttp_client("https://knowledge-mcp.global.api.aws"),
-    startup_timeout=30,
+AWS_MCP_ENDPOINT = "https://aws-mcp.us-east-1.api.aws/mcp"
+AWS_MCP_PROXY_VERSION = "1.6.4"
+AWS_MCP_REGION = "us-west-2"
+
+aws_mcp = MCPClient(
+    lambda: stdio_client(
+        StdioServerParameters(
+            command="uvx",
+            args=[
+                f"mcp-proxy-for-aws@{AWS_MCP_PROXY_VERSION}",
+                AWS_MCP_ENDPOINT,
+                "--metadata",
+                f"AWS_REGION={AWS_MCP_REGION}",
+                # Defense in depth: hide tools that are not marked read-only at
+                # the proxy, in addition to the application allowlist below.
+                "--read-only",
+            ],
+        )
+    ),
+    # First run downloads the proxy package via uvx, so allow extra time.
+    startup_timeout=60,
 )
 
 
@@ -765,7 +825,7 @@ def validate_mcp_connection(mcp_client: MCPClient) -> None:
     )
     if not ok:
         raise SystemExit(
-            f"Error: AWS Knowledge MCP Server is missing required tools: {', '.join(missing)}\n"
+            f"Error: AWS MCP Server is missing required tools: {', '.join(missing)}\n"
             f"Discovered tools: {', '.join(discovered) or '(none)'}"
         )
 
@@ -945,27 +1005,33 @@ def main() -> None:
     # Step 5 — Create the Strands Agent
     # Step 6 — Invoke the agent
     try:
-        knowledge_mcp.__enter__()
+        aws_mcp.__enter__()
     except Exception as exc:
         raise SystemExit(
-            f"Error: Failed to connect to AWS Knowledge MCP Server: {exc}"
+            f"Error: Failed to connect to AWS MCP Server: {exc}"
         )
 
     try:
-        validate_mcp_connection(knowledge_mcp)
+        validate_mcp_connection(aws_mcp)
     except SystemExit:
-        _safe_close_mcp(knowledge_mcp)
+        _safe_close_mcp(aws_mcp)
         raise
     except Exception as exc:
-        _safe_close_mcp(knowledge_mcp)
+        _safe_close_mcp(aws_mcp)
         raise SystemExit(
-            f"Error: Failed to connect to AWS Knowledge MCP Server: {exc}"
+            f"Error: Failed to connect to AWS MCP Server: {exc}"
         )
 
     try:
+        # Only expose knowledge tools to the agent — the AWS MCP Server also
+        # provides API execution tools that a research agent doesn't need.
+        mcp_tools = [
+            t for t in aws_mcp.list_tools_sync()
+            if t.tool_name in ALLOWED_MCP_TOOLS
+        ]
         agent = Agent(
             model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-            tools=[get_keynote_transcript, get_flagged_moments, save_notes, *knowledge_mcp.list_tools_sync()],
+            tools=[get_keynote_transcript, get_flagged_moments, save_notes, *mcp_tools],
             system_prompt=SYSTEM_PROMPT,
         )
         agent.add_hook(_throttle_mcp_calls, event_type=_get_after_tool_call_event())
@@ -976,7 +1042,7 @@ def main() -> None:
             f"Error: Failed to communicate with Amazon Bedrock: {exc}"
         )
     finally:
-        _safe_close_mcp(knowledge_mcp)
+        _safe_close_mcp(aws_mcp)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # re:Invent Keynote Note-Taker
 
-> This sample works with [Amazon Bedrock](https://aws.amazon.com/bedrock/?trk=0fc6058e-ef5a-4fc9-bc07-6efe2c3c9de4&sc_channel=el), [Strands Agents SDK](https://strandsagents.com/), and the [AWS Knowledge MCP Server](https://awslabs.github.io/mcp/).
+Turn a two-hour AWS re:Invent keynote into a fully-researched set of notes with documentation links, regional availability, and a prioritized reading list — using a [Bee](https://www.bee.computer/) wearable for capture and a [Strands Agent](https://strandsagents.com/) with the AWS MCP Server from the [Agent Toolkit for AWS](https://github.com/aws/agent-toolkit-for-aws) for research.
 
-Turn a two-hour AWS re:Invent keynote into a fully-researched set of notes with documentation links, regional availability, and a prioritized reading list — using a [Bee](https://www.bee.computer/) wearable for capture and a [Strands Agent](https://strandsagents.com/) with the [AWS Knowledge MCP Server](https://awslabs.github.io/mcp/) for research.
+This is sample code using Amazon Bedrock and the AWS MCP Server from Agent Toolkit for AWS; it is not an officially supported AWS product.
 
 ## How It Works
 
@@ -12,8 +12,8 @@ CAPTURE (during keynote)     RESEARCH (after keynote)       OUTPUT
 │ Bee wearable records │    │ Strands Agent pulls      │   │ Markdown file with:  │
 │ audio, transcribes,  │───▶│ transcript, identifies   │──▶│ • Summary            │
 │ identifies speakers  │    │ announcements, researches│   │ • Announcements+links│
-│                      │    │ each via AWS Knowledge   │   │ • ⭐ Flagged deep-dives│
-│ Double-press to      │    │ MCP Server               │   │ • Reading list       │
+│                      │    │ each via the AWS MCP     │   │ • ⭐ Flagged deep-dives│
+│ Double-press to      │    │ Server                   │   │ • Reading list       │
 │ bookmark moments     │    └──────────────────────────┘   └─────────────────────┘
 └──────────────────────┘
 ```
@@ -22,14 +22,19 @@ During the keynote, you just listen. When something catches your attention, doub
 
 Bookmarked moments get special treatment — deeper research with related services, architectural guidance, and tutorials.
 
+## Privacy and Data Handling
+
+Raw recent Bee conversation JSON, flagged todo/bookmark records, and user annotations are sent to Amazon Bedrock. Announcement queries may include todo text or transcript/bookmark context and are sent to the AWS MCP Server. Review this content and your organization's data handling and security policies before running this sample.
+
 ## Prerequisites
 
 - [Bee device](https://www.bee.computer/) (Bee Pioneer)
 - Bee iOS app (latest version from the App Store)
 - Node.js (for Bee CLI)
 - Python 3.10+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (the AWS MCP Server proxy runs via `uvx`)
 - AWS account with Bedrock model access for Claude Sonnet
-- AWS credentials configured (`aws configure` or environment variables)
+- AWS credentials configured (`aws configure` or environment variables) — used for both Bedrock and the AWS MCP Server (SigV4 via [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws))
 
 ## Bee Device Setup
 
@@ -122,7 +127,7 @@ The agent produces a markdown file with:
 - **⭐ Flagged Moments** — deep-dive research for bookmarked moments, including related services, architectural guidance, tutorials, and the context of why you flagged it
 - **Reading List** — prioritized links with flagged items first
 
-See [example-output.md](example-output.md) for a real sample.
+See [example-output.md](example-output.md) for an illustrative sample.
 
 ## How Flagging Works
 
@@ -144,31 +149,41 @@ Moments without a todo get context extracted from the transcript (2 minutes befo
 | [Bee](https://www.bee.computer/) | Wearable AI that captures and transcribes keynote audio with speaker identification |
 | [Bee CLI](https://www.bee.computer/docs/cli) | Command-line access to transcripts, todos, bookmarks (`bee now --json`, `bee todos list --json`) |
 | [Strands Agents SDK](https://strandsagents.com/) | Agent orchestration — model decides which tools to call and when |
-| [AWS Knowledge MCP Server](https://awslabs.github.io/mcp/) | Remote managed MCP for AWS docs, What's New, blogs, regional availability. No local setup or AWS credentials needed |
-| [Amazon Bedrock](https://aws.amazon.com/bedrock/?trk=0fc6058e-ef5a-4fc9-bc07-6efe2c3c9de4&sc_channel=el) | Model inference (Claude Sonnet via Converse API) |
+| [AWS MCP Server](https://github.com/aws/agent-toolkit-for-aws) | Managed MCP from the Agent Toolkit for AWS — docs search, What's New, blogs, regional availability. Connected via `mcp-proxy-for-aws` (SigV4 with your local AWS credentials) |
+| [Amazon Bedrock](https://aws.amazon.com/bedrock/) | Model inference (Claude Sonnet via Converse API) |
 
 ## Architecture
 
-One Python file. Three `@tool` functions wrap Bee CLI commands (`get_keynote_transcript`, `get_flagged_moments`, `save_notes`). An `MCPClient` connects to the AWS Knowledge MCP Server at `https://knowledge-mcp.global.api.aws` over Streamable HTTP. The Strands `Agent` ties it all together — the model reads the transcript, identifies announcements, and decides which tools to call for research.
+One Python file. Three `@tool` functions wrap Bee CLI commands (`get_keynote_transcript`, `get_flagged_moments`, `save_notes`). An `MCPClient` connects to the managed AWS MCP Server from the Agent Toolkit for AWS at `https://aws-mcp.us-east-1.api.aws/mcp` through [`mcp-proxy-for-aws`](https://github.com/aws/mcp-proxy-for-aws), which signs requests with your local AWS credentials. The proxy version is pinned for reproducibility, and `--read-only` prevents it from exposing tools that are not marked read-only. The Strands `Agent` ties it all together — the model reads the transcript, identifies announcements, and decides which tools to call for research.
 
 ```python
+from mcp import StdioServerParameters, stdio_client
 from strands import Agent, tool
 from strands.tools.mcp import MCPClient
-from mcp.client.streamable_http import streamablehttp_client
 
-knowledge_mcp = MCPClient(lambda: streamablehttp_client("https://knowledge-mcp.global.api.aws"))
+aws_mcp = MCPClient(lambda: stdio_client(StdioServerParameters(
+    command="uvx",
+    args=["mcp-proxy-for-aws@1.6.4",
+          "https://aws-mcp.us-east-1.api.aws/mcp",
+          "--metadata", "AWS_REGION=us-west-2",
+          "--read-only"],
+)))
 
-with knowledge_mcp:
+with aws_mcp:
+    knowledge_tools = [t for t in aws_mcp.list_tools_sync()
+                       if t.tool_name in ALLOWED_MCP_TOOLS]
     agent = Agent(
         model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         tools=[get_keynote_transcript, get_flagged_moments, save_notes,
-               *knowledge_mcp.list_tools_sync()],
+               *knowledge_tools],
         system_prompt=SYSTEM_PROMPT,
     )
     agent("Process my latest re:Invent keynote and compile research notes.")
 ```
 
 No workflow graph, no step definitions. The model handles orchestration.
+
+The AWS MCP Server also exposes API execution tools (`aws___run_script` and friends) that can act on your AWS account. The notetaker filters those out and only hands the agent the knowledge tools (docs search, read, regional availability).
 
 ## Tips
 
@@ -197,14 +212,10 @@ bee search --query "that new training service" --neural
 bee sync
 ```
 
-See the [Bee CLI documentation](https://docs.bee.computer/docs) for the complete reference.
+> **Warning:** By default, `bee sync` writes a `bee-sync/` export containing personal data. This directory is ignored by Git in this repository. If you choose a custom output location, do not commit or publish it.
 
-## Security
-
-See [LICENSE](LICENSE) for more information.
+See the [Bee CLI documentation](https://www.bee.computer/docs/cli) for the complete reference.
 
 ## License
 
-This sample code is made available under the MIT-0 license. See the [LICENSE](LICENSE) file.
-
-Copyright Amazon.
+MIT-0

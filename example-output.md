@@ -1,5 +1,7 @@
 # AWS re:Invent 2025 Keynote — December 2, 2025
 
+> **Illustrative sample:** This example is based on public AWS re:Invent material and is not output from a real run. All flag descriptions are synthetic.
+
 ## Summary
 This keynote from AWS re:Invent 2025 in Las Vegas announced major updates across AWS's AI and infrastructure portfolio. With over 60,000 attendees in person and nearly 2 million watching online, the presentation unveiled the Nova 2 family of AI models, NovaForge for custom model training, comprehensive updates to Bedrock AgentCore platform, and significant compute instance expansions. Key themes included making AI agents production-ready, enabling developers to build faster with agentic tools like Kiro, and expanding infrastructure to support massive scale.
 
@@ -22,7 +24,7 @@ Comprehensive, modular platform for building, deploying, and operating AI agents
 - **Getting Started**: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html
 
 ### Kiro (AI-Native Development Environment)
-Agentic IDE that uses spec-driven development to transform development workflows. Features include turning prompts into detailed specs, autonomous agents that implement code, and hooks for automation. Now standardized internally across all of Amazon as the official AI development environment. Enables dramatically faster development cycles - one case study showed 6 developers completing an 18-month project in 76 days.
+Agentic IDE that uses spec-driven development to transform development workflows. Features include turning prompts into detailed specs, autonomous agents that implement code, and hooks for automation.
 
 - **Documentation**: Use cases in AWS blogs including database and transformation guides
 - **What's New / Blog**: https://aws.amazon.com/blogs/industries/from-spec-to-production-a-three-week-drug-discovery-agent-using-kiro/
@@ -143,9 +145,7 @@ Natural language policy controls that convert to Cedar (AWS's open-source policy
 
 **Other Notable Announcements** (not detailed above):
 - Kiro Autonomous Agent (frontier agent capability for long-running, massively scalable autonomous work)
-- Amazon Oslot (quantum computing chip prototype reducing quantum error correction costs by 90%)
+- Amazon Ocelot (quantum computing chip prototype reducing quantum error correction costs by 90%)
 - C8g Graviton4 instances (mentioned briefly)
 - Nova Multimodal Embeddings (launched weeks prior, state-of-the-art for semantic search)
 - Graviton processors now power more than 50% of new CPU capacity added to AWS
-
-**Developer Productivity Case Study**: Amazon internal team rearchitected a project estimated at 30 developers × 18 months, completed with 6 people in 76 days using agentic AI tools - demonstrating orders of magnitude efficiency improvement beyond typical 10-20% AI coding tool gains.
